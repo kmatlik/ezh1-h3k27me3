@@ -1,0 +1,660 @@
+---
+title: "Code for figures"
+output: html_document
+---
+
+# Libraries
+```{r}
+library(tidyverse)
+library(magrittr)
+library(DESeq2)
+library(msigdbr)
+library(clusterProfiler)
+library(RColorBrewer)
+library(Seurat)
+library(Libra)
+library(ggupset)
+library(segmenter)
+library(pheatmap)
+```
+
+# Figure 1
+## Fig. 1D
+```{r}
+# Import data and remove peaks with very low counts
+k27_peaks_de <- read_csv("data/differential_analysis_ChIPspikeinfree_scaling.csv") %>% filter(baseMean >= 15)
+
+# Volcano plot
+k27_peaks_de %>% 
+  mutate(DE = ifelse(padj<0.05 & abs(log2FoldChange)>=1, TRUE, ifelse(is.na(padj), FALSE, FALSE))) %>%
+  filter(!is.na(padj)) %>%
+  ggplot(data = ., mapping = aes(x = log2FoldChange, y = -log10(padj), color = DE,  fill = DE))+
+  geom_point(size = 0.07, alpha = .5)+
+  theme_bw()+
+  scale_color_manual(values = c("grey60", "red"))+
+  scale_fill_manual(values = c("grey60", "red"))+
+  xlab(bquote("log"[2]~"fold change"))+
+  ylab(bquote("-log"[10]~"p-adj"))+
+  theme(aspect.ratio = 1,
+        legend.position = "none",
+        axis.title = element_text(size = 7),
+        axis.text = element_text(size = 6))
+```
+
+## Fig. 1E
+```{r}
+# Simplify annotations
+k27_peaks_de_annotation <- k27_peaks_de %>% 
+  mutate(annotation = str_split_i(.$annotation, " \\(", 1)) %>% 
+  mutate(annotation = factor(.$annotation, levels = c("Distal Intergenic", "Downstream", "3' UTR", "Intron", "Exon", "5' UTR", "Promoter"))) %>%
+  add_column(direction = ifelse(.$padj<0.05 & .$log2FoldChange>0, "up", ifelse(.$padj<0.05 & .$log2FoldChange<0, "down", "ns")))
+
+# Plot annotation distributions by DE direction 
+k27_peaks_de_annotation %>% filter(!direction %in% "ns") %>%
+  ggplot(aes(x = direction, fill = annotation))+geom_bar(position = "fill")+theme_bw()+
+  scale_fill_manual(values = brewer.pal(8, "YlOrRd")[8:2])+
+  theme(axis.title.x = element_blank())
+
+# Divide annotated DE peaks into bins by log2FC
+k27_peaks_de_annotation_bins  <- k27_peaks_de_annotation %>% 
+  add_column(bin = ifelse(.$log2FoldChange<(-1), "1", ifelse(
+  between(.$log2FoldChange, (-1), 0), "2", ifelse(
+    between(.$log2FoldChange, 0, 1), "3", ifelse(
+      between(.$log2FoldChange, 1, 2), "4", ifelse(
+        between(.$log2FoldChange, 2, 3), "5", ifelse(
+          between(.$log2FoldChange, 3, 4), "6", ifelse(
+            between(.$log2FoldChange, 4, 5), "7", "8"
+          )
+        )
+      )
+    )
+  )
+))) %>% group_by(bin, annotation) %>% summarise(count = n()) 
+
+bin1 <- k27_peaks_de_annotation_bins %>% filter(bin == "1") %>% add_column(percent = .$count*100/sum(.$count))
+bin2 <- k27_peaks_de_annotation_bins %>% filter(bin == "2") %>% add_column(percent = .$count*100/sum(.$count))
+bin3 <- k27_peaks_de_annotation_bins %>% filter(bin == "3") %>% add_column(percent = .$count*100/sum(.$count))
+bin4 <- k27_peaks_de_annotation_bins %>% filter(bin == "4") %>% add_column(percent = .$count*100/sum(.$count))
+bin5 <- k27_peaks_de_annotation_bins %>% filter(bin == "5") %>% add_column(percent = .$count*100/sum(.$count))
+bin6 <- k27_peaks_de_annotation_bins %>% filter(bin == "6") %>% add_column(percent = .$count*100/sum(.$count))
+bin7 <- k27_peaks_de_annotation_bins %>% filter(bin == "7") %>% add_column(percent = .$count*100/sum(.$count))
+bin8 <- k27_peaks_de_annotation_bins %>% filter(bin == "8") %>% add_column(percent = .$count*100/sum(.$count))
+
+k27_peaks_de_annotation_bins_df <- rbind(bin1, bin2, bin3, bin4, bin5, bin6, bin7, bin8) 
+
+# Plot annotation distributions by bins
+k27_peaks_de_annotation_bins_df %>% 
+  ggplot(aes(x=bin, y=percent, fill = annotation))+
+  geom_bar(stat = "identity")+
+  theme_bw()+
+  theme(aspect.ratio = 1)+
+  scale_fill_manual(values = brewer.pal(8, "YlOrRd")[8:2])
+
+```
+
+# Figure 2
+## Fig. 2E
+```{r}
+# Import chromatin states. Use 10 states for visualization.
+P7_P21_hmm <- readRDS("data/P7_P21_hmm.RData")
+
+mycolors <- RColorBrewer::brewer.pal(9, "Blues")
+
+# Plot emissions heatmap
+emission(P7_P21_hmm[[1]])[,c("P7_K9me3", "P7_K36me3", "P7_atac", "P7_K4me3",  "P7_K27ac",   "P7_K36me2","P7_K27me3", "P21_K27me3")] %>% 
+  pheatmap(cluster_rows = F, 
+           color = mycolors, 
+           cluster_cols = F,
+           cellwidth = 25,
+           cellheight = 20)
+
+# Plot overlap
+segmenter::overlap(P7_P21_hmm[[1]])$GCs %>% 
+  as_tibble() %>% 
+  dplyr::rename(Genome = "Genome..", 
+                CpG = "CpGIsland.mm10.bed.gz", 
+                Exon = "RefSeqExon.mm10.bed.gz", 
+                Gene = "RefSeqGene.mm10.bed.gz", 
+                TES = "RefSeqTES.mm10.bed.gz", 
+                TSS = "RefSeqTSS.mm10.bed.gz", 
+                TSS2kb = "RefSeqTSS2kb.mm10.bed.gz") %>% 
+  dplyr::select(c("Genome", "CpG", "Exon", "Gene", "TSS", "TES")) %>% 
+  as.matrix() %>% 
+  pheatmap::pheatmap(cluster_rows = FALSE, 
+                     color = mycolors, 
+                     cluster_cols = F,  
+                     display_numbers = TRUE, 
+                     legend = F, 
+                     cellwidth = 25,
+                     cellheight = 20,
+                     gaps_col = 1)
+
+# Add P21 H3K36me2 and 5mCHH
+hmm_addt_P21 <- read_csv("data/addt_P21_data.csv") %>% as.matrix()
+rownames(hmm_addt_P21) <- paste0("State", 1:10)
+
+mycolors <- RColorBrewer::brewer.pal(9, "Purples")
+
+pheatmap(hmm_addt_P21,
+         cluster_rows = FALSE,
+         cluster_col = FALSE,
+         gaps_col = 2,
+         cellwidth = 25,
+         cellheight = 20,
+         color = mycolors)
+```
+
+# Figure 3
+## Fig. 3H
+```{r}
+# Import dds object
+gc_nrna_de_exons <- readRDS("data/GC_nRNAseq_dds.RData")
+
+# Make a data frame indicating differentially expressed (DE) genes and genes of interest
+df_exons <- gc_nrna_de_exons %>%
+  mutate(DE = ifelse(padj<0.05, TRUE, ifelse(is.na(padj), FALSE, FALSE)),
+         GeneOfInterest = ifelse(SYMBOL %in% c("Ezh1", "Neurod1", "Neurod2", "Pcdh7", "Rapgefl1", "Erbb4", "Nrg3", "Srrm4",  "Aldh1l2", "Tspoap1", "Srrm4os", "Prpf38b", "Ptprn", "Tunar", "Cntnap1", "Kdm6b"), TRUE, FALSE))
+
+# Volcano plot showing all DE genes
+df_exons %>% filter(!is.na(padj)) %>%
+  ggplot(data = ., mapping = aes(x = log2FoldChange, y = -log10(padj), size = -log10(padj), color = DE, alpha = DE, fill = DE))+
+  geom_point()+
+  theme_bw()+
+  scale_color_manual(values = c("grey60", "red"))+
+  scale_fill_manual(values = c("grey60", "red"))+
+  scale_size_continuous(range = c(.2, 1.5))+
+  scale_alpha_manual(values = c(.5, 1))+
+  xlab(bquote("log"[2]~"fold change"))+
+  ylab(bquote("-log"[10]~"p-adj"))+
+  theme(aspect.ratio = 1,
+        axis.title = element_text(size = 10),
+        axis.text = element_text(size = 10),
+        )+
+  geom_text(aes(label=ifelse(GeneOfInterest == TRUE,SYMBOL,'')),vjust = 0,nudge_y=0.6, color = "black", size = 3.5)
+
+# Zoom-in of volcano plot for better visualization
+df_exons %>% filter(!is.na(padj)) %>%
+  ggplot(data = ., mapping = aes(x = log2FoldChange, y = -log10(padj), size = -log10(padj), color = DE, alpha = DE, fill = DE))+
+  geom_point()+
+  theme_bw()+
+  scale_color_manual(values = c("grey60", "red"))+
+  scale_fill_manual(values = c("grey60", "red"))+
+  scale_size_continuous(range = c(.2, 5))+
+  scale_alpha_manual(values = c(.5, 1))+
+  xlim(-1.2,1.2)+
+  ylim(0, 10)+
+  xlab(bquote("log"[2]~"fold change"))+
+  ylab(bquote("-log"[10]~"p-adj"))+
+  theme(aspect.ratio = 1,
+        axis.title = element_text(size = 10),
+        axis.text = element_text(size = 10),
+        )+
+  geom_text(aes(label=ifelse(GeneOfInterest == TRUE,SYMBOL,'')),vjust = 0,nudge_y=0.2, color = "black", size = 3.5)
+```
+
+## Fig. 3I
+```{r}
+# Make a ranked list of genes from DESeq2 results
+nRNA_genes_gsea_list <- gc_nrna_de_exons %>% filter(!is.na(stat)) %>% pull(stat)
+names(nRNA_genes_gsea_list) <- gc_nrna_de_exons %>% filter(!is.na(stat)) %>% pull(ENTREZID)
+nRNA_genes_gsea_list <- nRNA_genes_gsea_list[order(nRNA_genes_gsea_list, decreasing = T)]
+
+# Import Gene Ontology (GO) Biological Processes (BP) categories 
+mm_bp <- msigdbr(species = "Mus musculus", category = "C5", subcategory = "GO:BP")[, c("gs_name", "entrez_gene")]
+
+# Perform Gene Set Enrichment Analysis (GSEA)
+nrna_gsea_bp <- GSEA(nRNA_genes_gsea_list, TERM2GENE = mm_bp, eps = 1e-100, minGSSize = 5, maxGSSize = 2000)
+
+# Visualize categories with the highest and lowest Net Enrichment Score (NES)
+nrna_gsea_bp_forplot <- rbind((nrna_gsea_bp %>% as.data.frame() %>% arrange(p.adjust) %>% filter(NES>0) %>% dplyr::slice(1:10)),
+                              (nrna_gsea_bp %>% as.data.frame() %>% arrange(p.adjust) %>% filter(NES<0) %>% dplyr::slice(1:10)))
+
+nrna_gsea_bp_forplot %>% 
+  arrange(-NES) %>% 
+  add_column(rowN = 1:nrow(.)) %>%
+  mutate(logP = abs(log10(p.adjust))) %>%
+  ggplot(aes(x = NES, y = reorder(Description, -rowN)))+
+  geom_segment(aes(x=0, xend=NES, y=reorder(Description, -rowN), yend=reorder(Description, -rowN)), size = .5, color = "black", alpha = .9) +
+  geom_point(aes(fill = NES, size = logP), shape = 21)+
+  theme_bw()+
+  scale_fill_gradientn(colors = rev(brewer.pal(11, "RdBu")))+
+  #xlim(-2.2, 3)+
+  theme(axis.title = element_blank(),
+        legend.text = element_text(size = 7),
+        legend.key.size = unit(.4, "cm"),
+        axis.text = element_text(color = "black", size = 8),
+        aspect.ratio = 3)
+```
+
+# Figure 4
+## Fig. 4D
+```{r}
+# Import Seurat object with manually annotated cell types
+seu_annotated <- readRDS(file = "data/seurat_object_annotated.rds")
+
+seu_annotated@meta.data$cell_type_2 <- factor(seu_annotated@meta.data$cell_type, levels = c("L2_3_IT", "L4_5_IT", "L5_L6_IT", "L5_PT", "L5_6_IT_L6_CAR3", "L5_6_NP","L6_CT_L6b", "PVALB", "SST", "VIP", "Astrocytes", "Oligodendrocytes", "Microglia", "Endothel", "Pericytes", "Meningeal", "Hippocampus", "Other"))
+
+# Plot UMAP showing annotated cell types
+my_cluster_colors_subset <- c(brewer.pal(8, "YlOrRd")[8:2], brewer.pal(5, "Greens")[c(5,3,2)], brewer.pal(5, "Blues")[c(5,3,2)], brewer.pal(5, "Purples")[c(5,3,2)], brewer.pal(6, "Greys")[c(3,2)])
+
+DimPlot(seu_annotated, group.by = "cell_type_2", label = TRUE, pt.size = 0.1) + 
+  scale_color_manual(values = my_cluster_colors_subset) +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16))
+```
+
+## Fig. 4E
+```{r}
+# Import Seurat object containing only confidently annotated cortical cell clusters 
+seu_subset <- readRDS(file = "data/seurat_object_subset.rds")
+
+# Make a table with cell type proportions in each sample
+cell_counts_subset <- table(seu_subset@meta.data$cell_type, seu_subset@meta.data$dset)
+
+cell_counts_subset_df <- tibble(Cluster = rownames(cell_counts_subset),
+       CKO_1 = cell_counts_subset[,1]/colSums(cell_counts_subset)[1]*100,
+       CKO_2 = cell_counts_subset[,2]/colSums(cell_counts_subset)[2]*100,
+       CKO_3 = cell_counts_subset[,3]/colSums(cell_counts_subset)[3]*100,
+       CKO_4 = cell_counts_subset[,4]/colSums(cell_counts_subset)[4]*100,
+       WT_1 = cell_counts_subset[,5]/colSums(cell_counts_subset)[5]*100,
+       WT_2 = cell_counts_subset[,6]/colSums(cell_counts_subset)[6]*100,
+       WT_3 = cell_counts_subset[,7]/colSums(cell_counts_subset)[7]*100,
+       WT_4 = cell_counts_subset[,8]/colSums(cell_counts_subset)[8]*100)
+
+cell_counts_df_long <- cell_counts_subset_df %>% pivot_longer(cols = 2:9, names_to = "Sample", values_to = "Freq") %>% 
+  mutate(Sample = factor(.$Sample, levels = c(paste0("WT_", 1:4), paste0("CKO_", 1:4))),
+         Cluster = factor(.$Cluster, levels = c("L2_3_IT","L4_5_IT", "L5_L6_IT",   "L5_PT",   "L5_6_IT_L6_CAR3", "L5_6_NP","L6_CT_L6b","PVALB", "SST", "VIP", "Astrocytes", "Oligodendrocytes",   "Microglia", "Endothel", "Pericytes", "Meningeal")))
+
+# Plot cell type proportions
+cell_counts_df_long %>% ggplot(aes(x=Sample, y = Freq, fill = Cluster)) + 
+  geom_bar(stat = "identity") +
+  theme_classic() +
+  scale_fill_manual(values = my_cluster_colors_subset)
+```
+
+## Fig. 4F
+```{r}
+# Differential gene expression analysis with Libra
+de_deseq <- Libra::run_de(seu_subset, de_family = 'pseudobulk', de_method = 'DESeq2', de_type = 'LRT')
+
+# Make a summary table of results
+df_total <- de_deseq %>% group_by(cell_type)%>%  summarise(total_genes = n())
+df_up <- de_deseq %>% filter(p_val_adj<0.05) %>% filter(avg_logFC>0) %>% group_by(cell_type) %>%  summarise(up_genes = n())
+df_down <- de_deseq %>% filter(p_val_adj<0.05) %>% filter(avg_logFC<0) %>% group_by(cell_type) %>%  summarise(down_genes = n())
+
+sum_df <- merge(df_up, merge(df_down, df_total, by = 1, all = TRUE), by = 1, all = TRUE ) %>%
+  mutate(up_genes = ifelse(is.na(.$up_genes), 0, .$up_genes),
+         down_genes = ifelse(is.na(.$down_genes), 0, .$down_genes)) %>%
+  mutate(cell_type = factor(.$cell_type, levels = c("L2_3_IT", "L4_5_IT", "L5_L6_IT", "L5_PT", "L5_6_IT_L6_CAR3", "L5_6_NP","L6_CT_L6b",  "PVALB", "SST", "VIP", "Astrocytes", "Oligodendrocytes", "Microglia", "Endothel", "Pericytes", "Meningeal")))
+
+# Plot the number of up- and downregulated genes in each cluster
+sum_df %>% 
+  ggplot(aes(y=forcats::fct_rev(cell_type), x = up_genes))+
+  geom_bar(aes(x = up_genes, fill = cell_type), stat= "identity", color = "black", alpha = .6, linewidth = .2)+
+  geom_bar(aes(x = -down_genes, fill = cell_type), stat= "identity", color = "black", alpha = 1, linewidth = .2)+
+  NoLegend() +
+  theme_classic()+
+  scale_fill_manual(values = my_cluster_colors_subset) +
+  theme(legend.position = "none") +
+  ylab("Cell type")+
+  xlab("Number of differentially expressed genes")
+```
+
+## Fig. 4G
+```{r}
+de_deseq %>% 
+  mutate(cell_type = factor(.$cell_type, levels = c("L2_3_IT", "L4_5_IT", "L5_L6_IT", "L5_PT", "L5_6_IT_L6_CAR3", "L5_6_NP","L6_CT_L6b",  "PVALB", "SST", "VIP", "Astrocytes", "Oligodendrocytes", "Microglia", "Endothel", "Pericytes", "Meningeal"))) %>%
+  filter(gene %in% c("5330434G04Rik", "B230209E15Rik",  "Ccnd2", "Dpysl3", "Epha10", "Grip1", "Hdac9","Mcc",  "Npas3",  "Ptprf",  "Ttc28"))  %>% 
+  mutate(gene = factor(.$gene, levels = c("B230209E15Rik","Epha10",  "5330434G04Rik",   "Ccnd2", "Dpysl3", "Grip1", "Hdac9","Mcc",  "Npas3",  "Ptprf",  "Ttc28"))) %>% 
+  group_by(gene) %>%
+  
+  ggplot(aes(x=gene, y = forcats::fct_rev(cell_type), fill = avg_logFC, size = (WT.pct+CKO.pct)/2), linewidth = .2)+
+  geom_point(shape = 21, color = "black")+
+  scale_shape_identity()+
+  scale_fill_gradientn(colors = c("#000004FF", "white", "#b8011f"), limits = c(-1,1), oob = scales::squish)+
+  theme_bw()+
+  geom_hline(yintercept = 3.5)+
+  geom_hline(yintercept = 6.5)+
+  geom_hline(yintercept = 9.5)+
+  theme(axis.title = element_blank(),
+        axis.text.x = element_text(angle = 90, vjust = 0.4, hjust = 1),
+        aspect.ratio = 1.2)
+```
+
+# Supplementary Figure 2
+## S. Fig. 2A
+```{r}
+# Identify H3K27me3 peaks that overlap the promoter
+k27_peaks_de_tss <- k27_peaks_de_annotation %>% filter(annotation %in% "Promoter")
+
+k27_de <- k27_peaks_de_tss %>% 
+  dplyr::rename(baseMean_K27 = baseMean,
+                log2FoldChange_K27 = log2FoldChange,
+                lfcSE_K27 = lfcSE,
+                stat_K27 = stat,
+                pvalue_K27 = pvalue,
+                padj_K27 = padj)
+
+# Import RNAseq results
+rna <- readRDS("data/rna_dds_res.RData")
+
+rna_de <- rna %>% as.data.frame() %>% dplyr::rename(baseMean_rna = baseMean, 
+                                             log2FoldChange_rna = log2FoldChange,
+                                             lfcSE_rna = lfcSE,
+                                             stat_rna = stat,
+                                             pvalue_rna = pvalue,
+                                             padj_rna = padj)
+
+merged_de <- merge(k27_de, rna_de, by.x = "geneId", by.y = 0)
+
+#Intercept
+my_lm <- lm(log2FoldChange_rna ~ log2FoldChange_K27, data =  merged_de)
+summary(my_lm)
+
+#Correlation coefficient
+coef <- cor.test(merged_de$log2FoldChange_K27, y = merged_de$log2FoldChange_rna, method = "pearson")
+coef$estimate
+coef$p.value
+
+merged_de %>% filter(!log2FoldChange_rna == 0) %>% 
+  ggplot(aes(x=log2FoldChange_K27, y = log2FoldChange_rna))+
+  geom_point(size = .1, alpha = .3)+
+  theme_bw()+
+  xlim(-3, 7)+
+  ylim(-12, 12)+
+  theme(aspect.ratio = 1,
+        axis.title = element_text(size = 8),
+        axis.text = element_text(size = 8))+
+  annotate("text", x=-1.25, y=-8, label = paste0("R=", round(coef$estimate, digits = 3)))+
+  annotate("text", x=-1.25, y=-9.4, label = paste0("p-adj=", signif(coef$p.value, digits = 2)))
+```
+
+## S. Fig. 2C
+```{r}
+# Import H3K27me3 counts at peaks
+k27_counts_P7_P21 <- read.csv("data/k27_counts_P7_P21.csv")
+
+# Normalize counts
+k27_counts_P7_P21_df <- tibble(ranges = k27_counts_P7_P21$X,
+                            P7_rep1 = 10^6*k27_counts_P7_P21$P7_1_H3K27me3/k27_counts_P7_P21$P7_1_H3K27me3 %>% sum(),
+                            P7_rep2 = 10^6*k27_counts_P7_P21$P7_2_H3K27me3/k27_counts_P7_P21$P7_2_H3K27me3 %>% sum(),
+                            P7_rep3 = 10^6*k27_counts_P7_P21$P7_3_H3K27me3/k27_counts_P7_P21$P7_3_H3K27me3 %>% sum(),
+                            P7_rep4 = 10^6*k27_counts_P7_P21$P7_4_H3K27me3/k27_counts_P7_P21$P7_4_H3K27me3 %>% sum(),
+                            P7_rep5 = 10^6*k27_counts_P7_P21$P7_5_H3K27me3/k27_counts_P7_P21$P7_5_H3K27me3 %>% sum(),
+                            P21_rep1 = 10^6*k27_counts_P7_P21$P21_1_H3K27me3/k27_counts_P7_P21$P21_1_H3K27me3 %>% sum(),
+                            P21_rep2 = 10^6*k27_counts_P7_P21$P21_2_H3K27me3/k27_counts_P7_P21$P21_2_H3K27me3 %>% sum(),
+                            P21_rep3 = 10^6*k27_counts_P7_P21$P21_3_H3K27me3/k27_counts_P7_P21$P21_3_H3K27me3 %>% sum(),
+                            P21_rep4 = 10^6*k27_counts_P7_P21$P21_4_H3K27me3/k27_counts_P7_P21$P21_4_H3K27me3 %>% sum(),
+                            P21_rep5 = 10^6*k27_counts_P7_P21$P21_5_H3K27me3/k27_counts_P7_P21$P21_5_H3K27me3 %>% sum())
+
+# Merge with annotated peaks by genomic ranges
+k27_peaks_de_annotation_ranges <- k27_peaks_de_annotation %>% add_column(ranges = GRanges(seqnames = .$seqnames, ranges = IRanges(.$start, .$end)) %>% as.character()) 
+
+k27_peaks_de_annotation_ranges_merged <- merge(k27_peaks_de_annotation_ranges, k27_counts_P7_P21_df, by = "ranges") 
+
+# Find mean counts for each time point
+k27_peaks_de_annotation_ranges_merged$H3K27me3_P7 <- k27_peaks_de_annotation_ranges_merged %>% dplyr::select(c("P7_rep1", "P7_rep2", "P7_rep3", "P7_rep4", "P7_rep5")) %>% rowMeans()
+k27_peaks_de_annotation_ranges_merged$H3K27me3_P21 <- k27_peaks_de_annotation_ranges_merged %>% dplyr::select(c("P21_rep1", "P21_rep2", "P21_rep3", "P21_rep4", "P21_rep5")) %>% rowMeans()
+
+# Bin according to log2FC
+k27_peaks_de_annotation_ranges_merged_bins <- k27_peaks_de_annotation_ranges_merged %>% add_column(bin = ifelse(.$log2FoldChange<(-1), "1", ifelse(
+  between(.$log2FoldChange, (-1), 0), "2", ifelse(
+    between(.$log2FoldChange, 0, 1), "3", ifelse(
+      between(.$log2FoldChange, 1, 2), "4", ifelse(
+        between(.$log2FoldChange, 2, 3), "5", ifelse(
+          between(.$log2FoldChange, 3, 4), "6", ifelse(
+            between(.$log2FoldChange, 4, 5), "7", "8")))))))) %>% mutate(bin = as.character(.$bin)) 
+
+
+# Plot H3K27me3 counts by genomic regions and bins
+k27_peaks_de_annotation_ranges_merged_bins %>% 
+  add_column(annotation_2 = ifelse(.$annotation %in% c("Distal Intergenic", "Downstream"), "Intergenic", 
+                                                          ifelse(.$annotation %in% "Promoter", "Promoter", "Gene Body"))) %>% 
+  mutate(annotation_2 = factor(.$annotation_2, levels = c("Promoter", "Gene Body", "Intergenic"))) %>%
+  pivot_longer(cols = 38:39, names_to = "age", values_to = "H3K27me3_counts") %>% 
+  mutate(age = factor(.$age, levels = c("H3K27me3_P7", "H3K27me3_P21"))) %>%
+  ggplot(aes(x=bin, y = log2(H3K27me3_counts), color = age))+
+  geom_boxplot(outlier.size = .3, lwd = .3)+
+  facet_wrap(~annotation_2)+
+  theme_bw()+
+  #scale_color_manual(values = c("#A61E22", "#ED968D"))
+  scale_color_manual(values = c("grey20", "grey60"))
+```
+
+# Supplementary Figure 4
+## S. Fig. 4A
+```{r}
+# Import chromatin states. Use 10 states for visualization.
+P7_P21_hmm <- readRDS("data/P7_P21_hmm.RData")
+
+mycolors <- RColorBrewer::brewer.pal(9, "Blues")
+
+# Plot emissions heatmap
+emission(P7_P21_hmm[[1]])[,c("P7_K9me3", "P7_K36me3", "P7_atac", "P7_K4me3",  "P7_K27ac",   "P7_K36me2","P7_K27me3", "P21_K27me3")] %>% 
+  pheatmap(cluster_rows = F, 
+           color = mycolors, 
+           cluster_cols = F,
+           cellwidth = 25,
+           cellheight = 20)
+
+# Add P21 applied chromatin states
+hmm_addt_P21 <- read_csv("data/addt_P21_data.csv") %>% as.matrix()
+rownames(hmm_addt_P21) <- paste0("State", 1:10)
+
+mycolors <- RColorBrewer::brewer.pal(9, "Purples")
+
+pheatmap(hmm_addt_P21,
+         cluster_rows = FALSE,
+         cluster_col = FALSE,
+         gaps_col = 2,
+         cellwidth = 25,
+         cellheight = 20,
+         color = mycolors)
+```
+
+# Supplementary Figure 6
+## S. Fig. 6A
+```{r}
+seu_clust <- readRDS(file = "data/seurat_object_clustered.rds")
+
+my_cluster_colors <- c(brewer.pal(6, "YlOrRd")[6:1], brewer.pal(6, "Greens")[5:2], brewer.pal(6, "Blues")[5:2], brewer.pal(6, "Purples")[5:2], brewer.pal(11, "PiYG")[2:4], brewer.pal(11, "BrBG")[2:4], brewer.pal(5, "Greys")[4:2])
+
+DimPlot(seu_clust, group.by = "seurat_clusters", label = TRUE, pt.size = 0.1) + 
+  scale_color_manual(values = my_cluster_colors) +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16))
+```
+
+## S. Fig. 6B
+```{r}
+DimPlot(seu_clust, group.by = "seurat_clusters", split.by = "label", pt.size = 0.1, ncol = 2) + 
+  NoLegend() +
+  scale_color_manual(values = my_cluster_colors) +
+  theme(aspect.ratio = .9,
+        plot.title = element_blank())
+```
+
+# Supplementary Figure 7
+```{r}
+seu_clust <- readRDS(file = "data/seurat_object_clustered.rds")
+
+FeaturePlot(seu_clust, features = c("Rbfox3"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Slc17a7"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Gad1"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Gja1"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Plp1"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Csf1r"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Cux2"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Rorb"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Kcnh5"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Ccbe1"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Il1rapl2"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Ndst4"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Vip"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Sst"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+
+FeaturePlot(seu_clust, features = c("Pvalb"),  pt.size = 0) + 
+  scale_color_viridis_c(option = "rocket", direction = -1) + 
+  theme_graph() +
+  theme(aspect.ratio = .9,
+        plot.title = element_text(hjust = 0.5, size = 16),
+        legend.position = c(.95,0.15),
+        legend.key.height = unit(.6, "cm"),
+        legend.key.width = unit(1, "cm"))
+```
+
+# Supplementary Figure 8
+```{r}
+seu_subset <- readRDS(file = "data/seurat_object_subset.rds")
+
+markers_merge_subset <- FindAllMarkers(seu_subset, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 1)
+
+features <- markers_merge_subset %>% group_by(cluster) %>% top_n(n = 5, wt = avg_log2FC) %>% pull(gene)
+
+DoHeatmap(seu_subset, features = features, size = 3, group.colors = my_cluster_colors_subset)+
+  scale_fill_viridis_c(option = "cividis")
+```
+
+# Supplementary Figure 9
+## S. Fig. 9A
+```{r}
+de_deseq %>% 
+  filter(p_val_adj<0.05) %>% 
+  mutate(cell_type = factor(.$cell_type, levels = c("L2_3_IT", "L4_5_IT", "L5_L6_IT", "L5_PT", "L5_6_IT_L6_CAR3", "L5_6_NP","L6_CT_L6b",  "PVALB", "SST", "VIP", "Astrocytes", "Oligodendrocytes",   "Microglia", "Endothel", "Pericytes", "Meningeal"))) %>% 
+  group_by(cell_type) %>%
+  
+  ggplot(aes(x = avg_logFC, y = forcats::fct_rev(cell_type), color = cell_type))+
+  scale_color_manual(values = my_cluster_colors_subset[c(1:5, 8:12)]) +
+  geom_jitter(size = .1, height = .15)+
+  theme_classic()+
+  NoLegend()+
+  theme(axis.title.y = element_blank())
+```
+
+## S. Fig. 9B
+```{r}
+de_deseq %>% 
+  filter(p_val_adj<0.05) %>% 
+  dplyr::select(1:2) %>% 
+  group_by(gene) %>% 
+  summarise(cell_types = list(cell_type)) %>%
+  
+  ggplot(aes(x = cell_types)) + 
+  geom_bar() + 
+  scale_x_upset(order_by = "degree") + 
+  geom_text(stat='count', aes(label=after_stat(count)), vjust=-1) +
+  scale_y_continuous(breaks = NULL, lim = c(0, 100), name = "") +
+  theme_classic() +
+  theme(axis.title = element_blank())
+```
