@@ -1,0 +1,177 @@
+---
+title: "snRNAseq data processing"
+output: html_document
+---
+
+# Libraries
+```{r}
+library(tidyverse)
+library(magrittr)
+library(Seurat)
+library(SingleCellExperiment)
+library(decontX)
+scr <- reticulate::import("scrublet")
+library(clustree)
+```
+
+# QC and filtering
+```{r}
+set.seed(1)
+sample_ids <- c("WT_1", "WT_2", "WT_3", "WT_4", "CKO_1", "CKO_2", "CKO_3", "CKO_4")
+my_seu_list <- list()
+
+for(i in 1:length(sample_ids)){
+  # Remove ambient RNA
+  counts <- Read10X(paste0("Result_X208SC25060803-Z01-F002_mm10/1.Data_process/", sample_ids[i], "/filtered_feature_bc_matrix/"))
+  counts.raw <- Read10X(paste0("Result_X208SC25060803-Z01-F002_mm10/1.Data_process/", sample_ids[i], "/raw_feature_bc_matrix/"))
+  sce <- SingleCellExperiment(list(counts = counts))
+  sce.raw <- SingleCellExperiment(list(counts = counts.raw))
+  sce <- decontX(sce, background = sce.raw)
+  
+  # Create Seurat object
+  seu_obj <- CreateSeuratObject(round(decontXcounts(sce)), project = "Ezh1_cKO", min.cells = 10, min.features = 200)
+  seu_obj[["dset"]] <- sample_ids[i]
+  seu_obj <- Seurat::RenameCells(seu_obj, add.cell.id = sample_ids[i])
+  
+  # Remove mitochondrial genes
+  seu_obj[["percent.mt"]] <- PercentageFeatureSet(seu_obj, pattern = "^mt-")
+  seu_obj <- subset(seu_obj, subset = percent.mt < 1) 
+  
+  # Remove doublets
+  mat <- GetAssayData(seu_obj, assay = "RNA", slot = "counts")
+  mat <- as.matrix(mat)
+  scrub <- scr$Scrublet(t(mat))
+  doublet <- scrub$scrub_doublets()
+  names(doublet) <- c("doublet_score", "doublet")
+  table(doublet$doublet)
+  seu_obj[["doublet_score"]] <- doublet$doublet_score
+  seu_obj[["doublet"]] <- doublet$doublet
+  seu_obj <- subset(seu_obj, subset = doublet == FALSE)
+  my_seu_list[i] <- seu_obj
+}
+
+# Merge seurat objects
+seu_merge <- merge(my_seu_list[[1]], my_seu_list[2:8], project = "Ezh1_cKO")
+
+# Save as RDS object
+saveRDS(seu_merge, file = "data/seurat_object_merged.rds")
+```
+
+# Process datasets
+```{r}
+# Load RDS object
+seu_merge <- readRDS(file = "data/seurat_object_merged.rds")
+
+# Normalize data
+seu_merge <- NormalizeData(seu_merge, normalization.method = "LogNormalize")
+
+# Find variable features
+seu_merge <- FindVariableFeatures(seu_merge, select.method = "vst", nfeatures = 3000)
+
+# Scale and center features
+seu_merge <- ScaleData(seu_merge)
+
+# Determine the optimal number of principal components by defining the elbow point
+set.seed(1)
+
+DefaultAssay(seu_merge) <- "RNA"
+seu_merge <- RunPCA(seu_merge, assay = "RNA", npcs = 50)
+
+pct <- seu_merge[["pca"]]@stdev/sum(seu_merge[["pca"]]@stdev) * 100
+cumu <- cumsum(pct)
+co1 <- which(cumu > 90 & pct < 5)[1]
+co2 <- sort(which((pct[1:length(pct) - 1] - pct[2:length(pct)]) > 0.1), decreasing = T)[1] + 1
+pc <- min(co1, co2)
+
+# Estimate neighbors
+seu_merge <- FindNeighbors(seu_merge, dims = 1:pc, reduction = "pca")
+
+# Non-linear dimensional reduction
+seu_merge <- RunUMAP(seu_merge, dims = 1:pc, reduction = "pca")
+
+# Test resolution values for clustering
+reso <- c(0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1)
+reso_res <- lapply(1:length(reso), function(x, seu_merge, reso) {
+    seu_merge <- FindClusters(seu_merge, resolution = reso[x])
+    clust <- setNames(seu_merge$seurat_clusters, Cells(seu_merge))
+    return(clust)
+}, seu_merge, reso)
+k_tab <- do.call(cbind, reso_res)
+k_dat <- as.data.frame(k_tab)
+clustree(k_dat, prefix = "V", node_colour = "sc3_stability")
+
+# Cluster the cells
+seu_merge <- FindClusters(seu_merge, resolution = 0.6)
+seu_merge[["cluster_byDefault"]] <- seu_merge$seurat_clusters
+
+# Add genotype and replicate information
+seu_merge@meta.data$label <- factor(str_split_i(seu_merge@meta.data$dset, "_", 1), levels = c("WT", "CKO"))
+seu_merge@meta.data$replicate <- as.numeric(str_split_i(seu_merge@meta.data$dset, "_", 2))
+
+# Save merged and clustered seurat object
+saveRDS(seu_merge, file = "data/seurat_object_clustered.rds")
+```
+
+# Identify marker genes
+```{r}
+# Import merged and clustered seurat object
+seu_clust <- readRDS(file = "data/seurat_object_clustered.rds")
+
+# Join layers
+seu_clust[["RNA"]] <- JoinLayers(seu_clust[["RNA"]])
+
+# Find markers
+markers_merge <- FindAllMarkers(seu_clust, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 1)
+```
+
+# Add cell type annotations
+```{r}
+# Manual cell type annotation by marker gene expression. Annotation hierarchy according to the Allen Brain Map mouse whole cortex and hippocampus 10X dataset: https://celltypes.brain-map.org/rnaseq/mouse_ctx-hpf_10x?selectedVisualization=Heatmap&colorByFeature=Cell+Type&colorByFeatureValue=Gad1
+
+# cluster 0 - L2/3 interthalamic neurons
+# cluster 1 - Oligodendroyctes
+# cluster 2 - L4/5 interthalamic neurons
+# cluster 3 - L5 and L6 interthalamic neurons
+# cluster 4 - L6 corticothalamic and L6b neurons
+# cluster 5 - Astrocytes
+# cluster 6 - High expression of hippocampal neuron markers -> exclude
+# cluster 7 - Mixed cell types -> exclude
+# cluster 8 - Pvalb+ interneurons
+# cluster 9 - High expression of hippocampal neuron markers -> exclude
+# cluster 10 - Interneurons negative for Scng, Ndnf, Vip, Sst, and Pvalb. Express Drd1 and Drd2, so potentally striatal MSNs -> exclude 
+# cluster 11 - L5 pyramidal tract neurons
+# cluster 12 - Vip+ and Ndnf+ interneurons
+# cluster 13 - Microglia
+# cluster 14 - Sst+ interneurons
+# cluster 15 - Oligodendrocyte markers but only in a subpopulation -> exclude
+# cluster 16 - High expression of hippocampal neuron markers -> exclude
+# cluster 17 - No specific markers identified with FindAllMarkers() -> exclude
+# cluster 18 - L5/6 near-projecting and NP SUB excitatory neurons
+# cluster 19 - Car3-positive L6 and L5/6 IT excitatory neurons
+# cluster 20 - Vascular leptomeningeal cells 
+# cluster 21 - Pericytes
+# cluster 22 - Endothelial cells
+# cluster 23 - High expression of hippocampal neuron markers -> exclude
+# cluster 24 - Neurons without specific markers -> exclude.
+# cluster 25 - Mixed population with astrocyte and microglia markers -> exclude
+# cluster 26 - Mixed population with oligodendrocyte and microglia markers -> exclude
+
+seu_clust@meta.data$cell_type <- ifelse(seu_clust@meta.data$cluster_byDefault %in% 0, "L2_3_IT", 
+                                        ifelse(seu_clust@meta.data$cluster_byDefault %in% 1, "Oligodendrocytes",
+                                               ifelse(seu_clust@meta.data$cluster_byDefault %in% 2, "L4_5_IT",
+                                                      ifelse(seu_clust@meta.data$cluster_byDefault %in% 3, "L5_L6_IT",
+                                                             ifelse(seu_clust@meta.data$cluster_byDefault %in% 4, "L6_CT_L6b",
+                                                                    ifelse(seu_clust@meta.data$cluster_byDefault %in% c(6, 9, 16, 23), "Hippocampus", ifelse(seu_clust@meta.data$cluster_byDefault %in% 8, "PVALB", ifelse(seu_clust@meta.data$cluster_byDefault %in% 11, "L5_PT", ifelse(seu_clust@meta.data$cluster_byDefault %in% 12, "VIP", ifelse(seu_clust@meta.data$cluster_byDefault %in% 13, "Microglia", ifelse(seu_clust@meta.data$cluster_byDefault %in% 14, "SST", ifelse(seu_clust@meta.data$cluster_byDefault %in% 18, "L5_6_NP", ifelse(seu_clust@meta.data$cluster_byDefault %in% 19, "L5_6_IT_L6_CAR3", ifelse(seu_clust@meta.data$cluster_byDefault %in% 20, "Meningeal", ifelse(seu_clust@meta.data$cluster_byDefault %in% 21, "Pericytes", ifelse(seu_clust@meta.data$cluster_byDefault %in% 22, "Endothel", ifelse(seu_clust@meta.data$cluster_byDefault %in% 5, "Astrocytes", "Other")))))))))))))))))
+
+saveRDS(seu_clust, file = "data/seurat_object_annotated.rds")
+```
+
+# Retain confidently annotated cortical cell types
+```{r}
+seu_annotated <- readRDS(file = "data/seurat_object_annotated.rds")
+
+seu_subset <- subset(seu_annotated, subset = cell_type %in% c("L2_3_IT", "Oligodendrocytes", "L5_L6_IT", "L6_CT_L6b", "L4_5_IT", "PVALB", "L5_PT", "VIP", "Microglia", "SST", "L5_6_NP", "L5_6_IT_L6_CAR3", "Astrocytes", "Meningeal", "Endothel", "Pericytes"))
+
+saveRDS(seu_subset, file = "data/seurat_object_subset.rds")
+```
+
