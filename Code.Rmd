@@ -452,6 +452,53 @@ pheatmap(hmm_addt_P21,
          color = mycolors)
 ```
 
+# Supplementary Figure 5
+## S. Fig. 5D
+```{r}
+# Import dds object
+atac_dds <- readRDS("atac_dds_allpeaks.RData")
+
+# Run DEseq
+atac_res <- results(atac_dds, contrast = c("Group", "cKO", "WT"))
+
+atac_res_df <- atac_res %>% as_tibble() %>% add_column(peak = rownames(atac_dds), .before = 1)
+
+# Annotate peaks
+atac_all_peaks <- GRanges(seqnames = atac_res_df %>% pull(peak) %>% str_split_i(., ":", 2),
+                          ranges = IRanges(start = atac_res_df %>% pull(peak) %>% str_split_i(., ":", 3) %>% as.numeric(),
+                                           end = atac_res_df %>% pull(peak) %>% str_split_i(., ":", 4) %>% as.numeric()))
+
+atac_anno <- annotatePeak(atac_all_peaks, tssRegion = c(-500, 500), TxDb = TxDb.Mmusculus.UCSC.mm10.knownGene, annoDb = "org.Mm.eg.db")
+atac_annotated <- cbind(atac_anno %>% as.data.frame, atac_res_df %>%  filter(!peak %in% c("ID:chrM:176:6597", "ID:chrM:10956:16114")))
+
+# Add genes of interest and combine genomic features
+atac_annotated_df <- atac_annotated %>%
+  mutate(GeneOfInterest = ifelse(SYMBOL %in% c("Pgk1", "Arg2", "Cbx8", "Or1q1", "Comp", "Dlx6", "Meis2", "Gata6", "Lhx6",  "Kcnb2", "Akap1", "Pcdh17", "Dlx5", "Ephb3", "Rapgefl1", "Defb41", "Crisp4", "Tmc3"), TRUE, FALSE)) %>% 
+  add_column(anno_short = ifelse(str_split_i(.$annotation, " ", 1) %in% "Intron", "Intron", ifelse(str_split_i(.$annotation, " ", 1) %in% "Exon", "Exon", .$annotation))) %>% add_column(DE = ifelse(.$padj<0.05, TRUE, FALSE)) %>%
+  mutate(anno_short = ifelse(.$padj>=0.05 | is.na(padj), "notDE", .$anno_short)) %>%
+  add_column(anno_short_2 = ifelse(.$anno_short %in% "Distal Intergenic", "Distal Intergenic", ifelse(.$anno_short %in% "Promoter", "Promoter", ifelse(.$anno_short %in% "notDE", "notDE", "GeneBody")))) %>%
+  mutate(anno_short_2 = factor(.$anno_short_2, levels = c("Promoter", "Distal Intergenic", "GeneBody", "notDE")))
+
+# Volcano plot
+atac_annotated_df %>% filter(!is.na(padj)) %>% 
+  ggplot(data = ., mapping = aes(x = log2FoldChange, y = -log10(padj), size = -log10(padj), color = anno_short_2, alpha = DE, fill = anno_short_2))+
+  geom_point()+
+  theme_bw()+
+  scale_color_manual(values = c(brewer.pal(8, "YlOrRd")[c(8, 5, 3)], "grey60"))+
+  scale_fill_manual(values = c(brewer.pal(8, "YlOrRd")[c(8, 5, 3)], "grey60"))+
+  scale_size_continuous(range = c(.2, 1.5))+
+  scale_alpha_manual(values = c(.5, 1))+
+  xlim(-2.5,2.5)+
+  ylim(0,10)+
+  xlab(bquote("log"[2]~"fold change"))+
+  ylab(bquote("-log"[10]~"p-adj"))+
+  theme(aspect.ratio = 1,
+        axis.title = element_text(size = 8),
+        axis.text = element_text(size = 8),
+        )+
+  geom_text(aes(label=ifelse(GeneOfInterest == TRUE & DE == TRUE,SYMBOL,'')),vjust = 0,nudge_y=0.15, color = "black", size = 3.5)
+```
+
 # Supplementary Figure 6
 ## S. Fig. 6A
 ```{r}
