@@ -16,6 +16,7 @@ library(Libra)
 library(ggupset)
 library(segmenter)
 library(pheatmap)
+library(ggrepel)
 ```
 
 # Figure 1
@@ -704,4 +705,59 @@ de_deseq %>%
   scale_y_continuous(breaks = NULL, lim = c(0, 100), name = "") +
   theme_classic() +
   theme(axis.title = element_blank())
+```
+
+## S. Fig. UNASSIGNED: 12M Ezh1 cKO vs WT volcano plot
+
+```{r}
+# Import dds object
+eznd_data <- read.csv("C:/Users/irmala/OneDrive - Tallinna Tehnikaülikool/PhD/04_Data&Analysis/01_Project_H3K27me3 accumulation/EzNd_RR_RNAseq/Eznd_cKO_vs_WT.csv")
+
+# Make a data frame indicating differentially expressed (DE) genes and genes of interest
+df_exons <- eznd_data %>%
+  mutate(
+    DE = ifelse(padj < 0.05, TRUE, ifelse(is.na(padj), FALSE, FALSE))
+  )
+
+#Count significant genes
+n_up <- sum(df_exons$DE & df_exons$log2FoldChange > 0, na.rm = TRUE)
+n_down <- sum(df_exons$DE & df_exons$log2FoldChange < 0, na.rm = TRUE)
+
+#Choose downregulated and upregulated genes
+labels <- bind_rows(
+  df_exons %>% filter(DE, log2FoldChange < 0),
+  df_exons %>% filter(DE, log2FoldChange > 0) %>% arrange(padj) %>% slice_head(n = 12)
+) %>%
+  mutate(label = coalesce(na_if(gene_symbol, ""), as.character(gene_id)))
+
+# Volcano plot showing all DE genes
+plot <- df_exons %>% filter(!is.na(padj)) %>%
+  ggplot(data = ., mapping = aes(x = log2FoldChange, y = -log10(padj), color = DE, alpha = DE))+
+  geom_point(size = 1.5)+
+  geom_text_repel(
+    data = labels,
+    aes(x = log2FoldChange, y = -log10(padj), label = label),
+    inherit.aes = FALSE,
+    colour = "black",
+    size = 3,
+    max.overlaps = Inf) +
+  annotate(
+    "text",
+    x = -Inf, y = Inf,
+    label = paste0("Upregulated: ", n_up, "\nDownregulated: ", n_down),
+    hjust = -0.1, vjust = 1.2
+  ) +
+  theme_bw()+
+  scale_color_manual(values = c("grey60", "red"))+
+  scale_fill_manual(values = c("grey60", "red"))+
+  scale_alpha_manual(values = c(.5, 1))+
+  xlab(bquote("log"[2]~"fold change"))+
+  ylab(bquote("-log"[10]~"p-adj"))+
+  theme(aspect.ratio = 1,
+        axis.title = element_text(size = 10),
+        axis.text = element_text(size = 10),
+        legend.position = "none"
+  )
+
+plot
 ```
